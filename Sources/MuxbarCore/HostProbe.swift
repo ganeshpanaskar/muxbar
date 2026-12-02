@@ -29,6 +29,9 @@ public enum HostProbe {
         OS=$(uname -s)
         echo "\(m) VER $(tm -V 2>/dev/null)"
         echo "\(m) NOW $(date +%s)"
+        if [ -r /proc/stat ]; then BT=$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)
+        else BT=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \\([0-9]*\\),.*/\\1/p'); fi
+        echo "\(m) BOOT $BT"
         tm list-sessions -F '\(m) S~|~#{session_id}~|~#{session_created}~|~#{session_activity}~|~#{session_attached}~|~#{session_name}' 2>/dev/null
         tm list-panes -a -F '\(m) P~|~#{session_id}~|~#{window_active}~|~#{pane_active}~|~#{pane_current_command}~|~#{window_activity}~|~#{pane_id}~|~#{pane_pid}~|~#{pane_current_path}' 2>/dev/null
         SP=$(tm display-message -p '#{socket_path}' 2>/dev/null)
@@ -37,6 +40,7 @@ public enum HostProbe {
         \(PortScan.scanSection(m))
         [ "$OS" = Linux ] && echo "\(m) PORTS"
         \(processSection(m))
+        \(conversationSection(m))
         \(hookSection(m, hookDir: hookDir))
         \(DropNaming.cleanupScript)
         \(memorySection(m))
@@ -119,6 +123,20 @@ public enum HostProbe {
         """
     }
 
+    /// Claude Code keeps `<config dir>/sessions/<pid>.json` for each running process, naming the
+    /// conversation it's in now (it follows /clear and /resume). One line per Claude agent found above,
+    /// so every session's conversation is known without the hooks.
+    static func conversationSection(_ m: String) -> String {
+        """
+        CS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
+        if [ -d "$CS" ]; then
+          for p in $(printf '%s\\n' "$PW" | awk -F'~[|]~' '$4 == "claude" { print $3 }'); do
+            [ -f "$CS/$p.json" ] && printf '%s CV~|~%s~|~%s\\n' "\(m)" "$p" "$(head -c 8192 "$CS/$p.json" | tr -d '\\n')"
+          done
+        fi
+        """
+    }
+
     /// Hook state files of this tmux server (`<socket name>@<pane>.json`, one JSON line each). Files of
     /// panes that no longer exist, and anything older than 7 days, are removed — only inside the
     /// state folder.
@@ -178,6 +196,7 @@ public enum HostProbe {
         let m = "@@\(nonce) "
         var version: String?
         var now: Int?
+        var boot: Int?
         var sessions: [String: ProbedSession] = [:]
         var order: [String] = []
         var panes: [String: ProbedPane] = [:]
@@ -193,6 +212,7 @@ public enum HostProbe {
         var procTCP: [(addr: String, port: Int, inode: String)] = []
         var inodePID: [String: Int] = [:]
         var portOwner: [Int: (pane: String?, name: String)] = [:]   // pid → pane, process name
+        var conversations: [Int: String] = [:]   // agent pid → conversation id (CV)
 
         for raw in output.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(raw)
@@ -208,6 +228,8 @@ public enum HostProbe {
                 version = String(body.dropFirst(4)).trimmingCharacters(in: .whitespaces)
             } else if body.hasPrefix("NOW ") {
                 now = Int(body.dropFirst(4).trimmingCharacters(in: .whitespaces))
+            } else if body.hasPrefix("BOOT ") {
+                boot = Int(body.dropFirst(5).trimmingCharacters(in: .whitespaces))
             } else if body.hasPrefix("SOCK ") {
                 serverHash = String(body.dropFirst(5)).trimmingCharacters(in: .whitespaces)
             } else if body.hasPrefix("S" + fieldSep) {
@@ -251,6 +273,11 @@ public enum HostProbe {
                 guard f.count == 7, let pid = Int(f[2]), let kind = AgentKind(rawValue: f[3]) else { continue }
                 let a = AgentProcess(kind: kind, pid: pid, ageSeconds: parseElapsed(f[4]), rssKB: Int(f[5]) ?? 0, args: f[6])
                 panes[f[1], default: ProbedPane(id: f[1], sessionID: "")].agents.append(a)
+            } else if body.hasPrefix("CV" + fieldSep) {
+                let f = fields(body, 3)
+                if f.count == 3, let pid = Int(f[1]), let id = AgentProcess.conversation(fromSessionFile: f[2], pid: pid) {
+                    conversations[pid] = id
+                }
             } else if body.hasPrefix("XA" + fieldSep) {
                 let f = fields(body, 3)
                 guard f.count == 3 else { continue }
@@ -286,6 +313,9 @@ public enum HostProbe {
             }
         }
         guard sawEnd else { throw ParseError.truncated }
+        for (id, p) in panes where p.agents.contains(where: { conversations[$0.pid] != nil }) {
+            for i in p.agents.indices { panes[id]?.agents[i].conversationID = conversations[p.agents[i].pid] }
+        }
         for (_, e) in escaped where !e.pane.isEmpty {
             guard let rss = e.rss, panes[e.pane] != nil else { continue }
             panes[e.pane]?.memoryKB += rss
@@ -323,10 +353,12 @@ public enum HostProbe {
             }
             sessions[id] = s
         }
-        return ProbeResult(tmuxVersion: version, tmuxMissing: false,
-                           sessions: order.compactMap { sessions[$0] }, hostNow: now,
-                           panes: paneOrder.compactMap { panes[$0] }.filter { !$0.sessionID.isEmpty },
-                           memory: memory, serverHash: serverHash, ports: ports)
+        var result = ProbeResult(tmuxVersion: version, tmuxMissing: false,
+                                 sessions: order.compactMap { sessions[$0] }, hostNow: now,
+                                 panes: paneOrder.compactMap { panes[$0] }.filter { !$0.sessionID.isEmpty },
+                                 memory: memory, serverHash: serverHash, ports: ports)
+        result.bootTime = boot
+        return result
     }
 
     /// Splits on `fieldSep` into at most `count` fields; the last field keeps any separators.
@@ -379,9 +411,21 @@ public struct AgentProcess: Equatable, Sendable {
     public var ageSeconds: Int?
     public var rssKB: Int
     public var args: String
+    /// The conversation the agent says it's in now (Claude's per-process session file); nil = unknown.
+    public var conversationID: String?
 
-    public init(kind: AgentKind, pid: Int, ageSeconds: Int?, rssKB: Int, args: String) {
+    public init(kind: AgentKind, pid: Int, ageSeconds: Int?, rssKB: Int, args: String, conversationID: String? = nil) {
         self.kind = kind; self.pid = pid; self.ageSeconds = ageSeconds; self.rssKB = rssKB; self.args = args
+        self.conversationID = conversationID
+    }
+
+    /// The conversation id in a Claude `sessions/<pid>.json`, if the file is about that pid (a file
+    /// left by an earlier process with a reused pid names some other conversation).
+    public static func conversation(fromSessionFile json: String, pid: Int) -> String? {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              (o["pid"] as? Int) == pid, let id = o["sessionId"] as? String,
+              ClaudeConversations.isValidSessionID(id) else { return nil }
+        return id
     }
 }
 

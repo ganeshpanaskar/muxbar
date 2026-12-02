@@ -154,10 +154,15 @@ for another agent is a great first contribution: see [CONTRIBUTING.md](CONTRIBUT
 - Everything runs in tmux, so a VPN drop, sleep, an expired SSH login or quitting Muxbar never
   kills an agent. The pane shows **Disconnected — Reconnect**, and Muxbar reconnects on its own
   once it can.
-- If a machine restarts, its sessions show as **ended** within seconds, folded under **Ended** in
-  that host's list. Click **Resume** and Muxbar recreates a session with the same name, folder and
-  group, and continues the agent's conversation. **Resume all** brings back every ended Claude and
-  Codex session on that host at once, each in its own conversation.
+- If a machine restarts (an OS update, a crash), **every session that was open there comes back
+  by itself** once Muxbar can reach it again: same name, folder and group, each continuing exactly
+  the Claude or Codex conversation it had. Sessions you exited yourself stay closed. Turn this off
+  in Settings → New sessions. **Resume** and **Resume all** (under **Ended** in each host's list) do
+  the same by hand.
+- Muxbar always knows which conversation each session is in, even if you `/clear` or `/resume` in
+  it: Claude Code reports it for each running process (or the status hooks do). It never guesses: a
+  session whose conversation it never learned comes back as a shell in its folder, and a
+  conversation already running in another session isn't started a second time.
 - tmux sessions you started yourself (`tmux new -s foo`) show up under **Others**; click to attach.
 
 ### Inbox and notifications

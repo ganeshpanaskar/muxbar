@@ -1176,8 +1176,8 @@ E59() {
 E60() {
   # After the host's tmux server goes away (a restart): an attached pane's session shows as ended
   # by itself within seconds; removing a session Muxbar hasn't seen end yet works; Resume All
-  # brings back each agent session with its own conversation, skipping a duplicate conversation and
-  # a session with no agent.
+  # brings back each agent session with its own conversation (a second session with the same
+  # conversation is left), and a session with no agent as a shell.
   [ "$TERMINAL" = embedded ] || { skip E60 "built-in terminal only"; return; }
   local steps="" c1=11111111-1111-4111-8111-111111111111 c2=22222222-2222-4222-8222-222222222222
   mb new --host "$HOST" --name muxbar-e2e-ra --dir /tmp --cmd 'sleep 900' >/dev/null
@@ -1196,17 +1196,22 @@ E60() {
   mb kill --host "$HOST" --id muxbar-e2e-re --yes >/dev/null 2>&1 && ! mb list | grep -q muxbar-e2e-re && steps="${steps}remove-gone-works "
   mb refresh --host "$HOST" >/dev/null
   local r; r=$(mb resume-all --host "$HOST")
-  # Other rows may have left ended sessions too: ours must be in the right lists.
+  # Other rows may have left ended sessions too: ours must be in the right lists. ra and rc share a
+  # conversation: one comes back with it, the other is left (it's running already); rd had no
+  # agent and comes back as a shell.
   local res sk; res=$(sed -n 's/.*resumed=\([^ ]*\).*/\1/p' <<< "$r"); sk=$(sed -n 's/.*skipped=\([^ ]*\).*/\1/p' <<< "$r")
-  [[ ",$res," == *",muxbar-e2e-ra,"* && ",$res," == *",muxbar-e2e-rb,"* && ",$sk," == *",muxbar-e2e-rc,"* && ",$sk," == *",muxbar-e2e-rd,"* \
-     && ",$res," != *",muxbar-e2e-rc,"* && ",$res," != *",muxbar-e2e-rd,"* ]] && steps="${steps}resume-all-picks "
-  grep -q "resumed ended session muxbar-e2e-ra on $HOST with: claude --resume '$c1'" "$MUXBAR_HOME/logs/app.log" \
-    && grep -q "resumed ended session muxbar-e2e-rb on $HOST with: codex resume '$c2'" "$MUXBAR_HOME/logs/app.log" && steps="${steps}own-conversations "
-  rsh "tmux list-sessions -F '#{session_name}'" | grep -qx muxbar-e2e-ra && rsh "tmux list-sessions -F '#{session_name}'" | grep -qx muxbar-e2e-rb && steps="${steps}running-again "
+  local dup_res=0 dup_sk=0 n
+  for n in ra rc; do [[ ",$res," == *",muxbar-e2e-$n,"* ]] && dup_res=$((dup_res + 1)); [[ ",$sk," == *",muxbar-e2e-$n,"* ]] && dup_sk=$((dup_sk + 1)); done
+  [[ ",$res," == *",muxbar-e2e-rb,"* && ",$res," == *",muxbar-e2e-rd,"* && $dup_res == 1 && $dup_sk == 1 ]] && steps="${steps}resume-all-picks "
+  grep -Eq "resumed ended session muxbar-e2e-r[ac] on $HOST with: claude --resume '$c1'" "$MUXBAR_HOME/logs/app.log" \
+    && grep -q "resumed ended session muxbar-e2e-rb on $HOST with: codex resume '$c2'" "$MUXBAR_HOME/logs/app.log" \
+    && grep -q "resumed ended session muxbar-e2e-rd on $HOST with: a shell" "$MUXBAR_HOME/logs/app.log" && steps="${steps}own-conversations "
+  local names; names=$(rsh "tmux list-sessions -F '#{session_name}'")
+  grep -qx muxbar-e2e-rb <<< "$names" && grep -qx muxbar-e2e-rd <<< "$names" && grep -Eqx 'muxbar-e2e-r[ac]' <<< "$names" && steps="${steps}running-again "
   for n in ra rb rc rd; do local id; id=$(idof muxbar-e2e-$n); [ -n "$id" ] && mb kill --host "$HOST" --id "$id" --yes >/dev/null 2>&1; done
   mb dismiss-ended --host "$HOST" >/dev/null
   local want="ended-on-its-own remove-gone-works resume-all-picks own-conversations running-again "
-  if [ "$steps" = "$want" ]; then pass E60 "tmux server gone: attached session ended by itself in ≤ $((i / 2 + 1)) s (no refresh), removing a not-yet-noticed one works; Resume All resumed ra (claude) and rb (codex) with their own conversations, skipped the duplicate and the no-agent one"
+  if [ "$steps" = "$want" ]; then pass E60 "tmux server gone: attached session ended by itself in ≤ $((i / 2 + 1)) s (no refresh), removing a not-yet-noticed one works; Resume All brought back one of ra/rc (claude) and rb (codex) with their own conversations, left the duplicate, and rd as a shell"
   else fail E60 "steps '$steps' want '$want' (resume-all: $r)"; fi
 }
 

@@ -338,11 +338,22 @@ enum Actions {
     static func resumeAll(_ store: SessionStore, host: String) {
         Task {
             let r = await store.resumeAllEnded(host: host)
-            var parts = ["Resumed \(r.resumed.count) session\(r.resumed.count == 1 ? "" : "s") on \(store.hostLabel(host))"]
-            if !r.skipped.isEmpty { parts.append("left \(r.skipped.joined(separator: ", ")) (no agent, or the same conversation as another)") }
-            if !r.failed.isEmpty { parts.append("couldn't resume \(r.failed.joined(separator: ", ")); see the log") }
-            store.banner = parts.joined(separator: "; ") + "."
+            store.banner = resumeSummary(r, host: store.hostLabel(host), afterRestart: false)
         }
+    }
+
+    static func resumeSummary(_ r: (resumed: [String], skipped: [String], failed: [String], unknown: [String]),
+                              host: String, afterRestart: Bool) -> String {
+        let n = r.resumed.count + r.unknown.count
+        var parts = [(afterRestart ? "\(host) restarted: brought back " : "Brought back ") + "\(n) session\(n == 1 ? "" : "s")"
+                     + (afterRestart ? "" : " on \(host)")]
+        if !r.unknown.isEmpty {
+            parts.append("\(r.unknown.joined(separator: ", ")) came back as a shell: Muxbar never learned which conversation ran there "
+                         + "(Continue Claude Session… or Search History to pick it)")
+        }
+        if !r.skipped.isEmpty { parts.append("\(r.skipped.joined(separator: ", ")): conversation already running in another session") }
+        if !r.failed.isEmpty { parts.append("couldn't bring back \(r.failed.joined(separator: ", ")); see the log") }
+        return parts.joined(separator: "; ") + "."
     }
 
     static func remove(_ store: SessionStore, _ rec: SessionRecord) {

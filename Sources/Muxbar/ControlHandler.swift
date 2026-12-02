@@ -180,6 +180,7 @@ enum ControlHandler {
                     if let w = a["wake-on-open"] as? String { s.wakeOnOpen = (w == "true" || w == "1") }
                     if let f = a["notify-finish"] as? String { s.notifyOnFinish = (f == "true" || f == "1") }
                     if let u = a["check-updates"] as? String { s.checkForUpdates = (u == "true" || u == "1") }
+                    if let u = a["resume-after-restart"] as? String { s.resumeAfterRestart = (u == "true" || u == "1") }
                 }
                 if let err { throw StoreError(err) }
                 return ok(settingsJSON(store.settings))
@@ -535,7 +536,8 @@ enum ControlHandler {
                 let h = try need("host")
                 guard store.state.hosts.contains(h) else { throw StoreError("Unknown host \(h)") }
                 let r = await store.resumeAllEnded(host: h)
-                return ok(["resumed": r.resumed.joined(separator: ","), "skipped": r.skipped.joined(separator: ","), "failed": r.failed.joined(separator: ",")])
+                return ok(["resumed": r.resumed.joined(separator: ","), "skipped": r.skipped.joined(separator: ","),
+                           "failed": r.failed.joined(separator: ","), "noConversation": r.unknown.joined(separator: ",")])
             case "restore-state":
                 return ok(["openPanes": store.state.openPanes.compactMap { store.state.sessions[$0]?.name },
                            "lastSelected": store.state.lastSelected.flatMap { store.state.sessions[$0]?.name } ?? ""])
@@ -744,7 +746,7 @@ enum ControlHandler {
     }
 
     static func settingsJSON(_ s: AppSettings) -> [String: Any] {
-        ["terminal": s.terminal.rawValue, "defaultCommand": s.defaultCommand, "newSessionStart": s.newSessionStart, "otherCommand": s.otherCommand, "checkForUpdates": s.checkForUpdates, "passMouseToApps": s.passMouseToApps,
+        ["terminal": s.terminal.rawValue, "defaultCommand": s.defaultCommand, "newSessionStart": s.newSessionStart, "otherCommand": s.otherCommand, "checkForUpdates": s.checkForUpdates, "resumeAfterRestart": s.resumeAfterRestart, "passMouseToApps": s.passMouseToApps,
          "sshConfigFile": s.sshConfigFile ?? "", "disableLocalTmux": s.disableLocalTmux]
     }
 
@@ -852,7 +854,7 @@ enum CLI {
       settings | settings-set [--terminal embedded|terminal|iterm] [--ssh-config PATH] [--default-command C]
       scroll --host H --id ID [--lines N | --to POS] | type … then check atLive
       waiting | next-waiting   (⌘J) | resume-ended --host H --id NAME | restore-state
-      check-updates [--latest TAG] [--apply]   (no --apply = only report the decision) | settings-set --check-updates true|false --start shell|claude|codex|other --other-command CMD
+      check-updates [--latest TAG] [--apply]   (no --apply = only report the decision) | settings-set --check-updates true|false --resume-after-restart true|false --start shell|claude|codex|other --other-command CMD
       embedded | selected | window [--action close] | tabs | polling | simulate-sleep | simulate-wake | info | snapshot --out PNG [--what window] | quit
     ID may be a tmux id ($3), an exact session name, or a record key.
 

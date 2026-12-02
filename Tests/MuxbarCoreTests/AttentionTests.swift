@@ -80,3 +80,23 @@ import Testing
     let direct = await shell("/bin/sh", ["-c", AgentTranscript.tailScript(path: dir.path + "/a.jsonl", dir: nil, bytes: 3)])
     #expect(direct.stdout == "ld\n")
 }
+
+@Test func transcriptTailFindsTheConversationInAnyProjectFolder() async throws {
+    // The session runs in one folder; its conversation was started in another (a project folder of
+    // its own). The newer transcript of some other conversation must not be read instead.
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("muxbar-unit-cc-\(UUID().uuidString)")
+    let mine = root.appendingPathComponent("projects/-Users-u-proj"), here = root.appendingPathComponent("projects/-Users-u-proj-sub")
+    try FileManager.default.createDirectory(at: mine, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: here, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = "44444444-dddd-4ddd-8ddd-dddddddddddd"
+    try "my reply\n".write(to: mine.appendingPathComponent(id + ".jsonl"), atomically: true, encoding: .utf8)
+    Thread.sleep(forTimeInterval: 1.1)
+    try "someone else\n".write(to: here.appendingPathComponent("55555555-eeee-4eee-8eee-eeeeeeeeeeee.jsonl"), atomically: true, encoding: .utf8)
+    let env = "CLAUDE_CONFIG_DIR=\(shellQuote(root.path)) "
+    let r = await shell("/bin/sh", ["-c", env + AgentTranscript.tailScript(path: nil, dir: nil, conversation: id)])
+    #expect(r.stdout == "my reply\n")
+    // An unsafe id is never put into the script.
+    let bad = await shell("/bin/sh", ["-c", env + AgentTranscript.tailScript(path: nil, dir: nil, conversation: "x; echo pwned")])
+    #expect(bad.stdout.isEmpty)
+}

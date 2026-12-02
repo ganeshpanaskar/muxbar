@@ -159,12 +159,16 @@ public enum AgentTranscript {
         return t.count > limit ? String(t.prefix(limit - 1)) + "…" : t
     }
 
-    /// Prints the last `bytes` of a transcript: `path` if it exists, else the newest .jsonl in `dir`.
-    public static func tailScript(path: String?, dir: String?, bytes: Int = 262_144) -> String {
+    /// Prints the last `bytes` of a transcript: `path` if it exists, else Claude conversation
+    /// `conversation`'s transcript in whichever project folder it lives (a session's folder needn't
+    /// be the one the conversation started in), else the newest .jsonl in `dir`.
+    public static func tailScript(path: String?, dir: String?, conversation: String? = nil, bytes: Int = 262_144) -> String {
         let p = path.map(shellQuotePath) ?? "''"
         let d = dir.map(shellQuotePath) ?? "''"
+        let c = conversation.flatMap { ClaudeConversations.isValidSessionID($0) ? $0 : nil } ?? ""
         return """
         F=\(p)
+        if [ ! -f "$F" ] && [ -n '\(c)' ]; then F=$(ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/\(c).jsonl 2>/dev/null | head -n 1); fi
         if [ ! -f "$F" ] && [ -n \(d) ]; then F=$(ls -t \(d)/*.jsonl 2>/dev/null | head -n 1); fi
         [ -n "$F" ] && [ -f "$F" ] && tail -c \(bytes) "$F"
         exit 0

@@ -31,7 +31,7 @@ extension SessionStore {
         let li = live[key]
         let ap = rec.flatMap(agentPane)
         let agent = ap?.agent?.kind ?? li?.agent
-        var conv = rec?.resumeID
+        let conv = rec?.resumeID
         var check: SleepPolicy.Check?
         var promptEmpty: Bool?
         if let rec, let ap, let pid = ap.agent?.pid, let tmux = try? tmuxPath(rec.host) {
@@ -41,7 +41,6 @@ extension SessionStore {
             let c = SleepPolicy.parseCheck(r.stdout, nonce: nonce)
             check = c
             promptEmpty = agent.flatMap { SleepPolicy.promptEmpty(c.screen, agent: $0) }
-            if conv == nil, agent == .claude { conv = await newestConversation(host: rec.host, folder: rec.path ?? "~") }
         }
         let since = rec.flatMap(idleSince)
         let now = Int(Date().timeIntervalSince1970)

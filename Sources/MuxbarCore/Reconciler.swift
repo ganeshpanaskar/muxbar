@@ -51,6 +51,7 @@ public enum Reconciler {
             // session_activity only moves on client input; output (window_activity) counts too.
             rec.lastActivity = max(s.activity, s.windowActivity ?? 0)
             rec.ended = false
+            rec.endedByRestart = false
 
             let outputAge = probe.hostNow.flatMap { now in s.windowActivity.map { now - $0 } }
             let panes = probe.panes.filter { $0.sessionID == s.id }
@@ -105,18 +106,63 @@ public enum Reconciler {
                 rec.agent = h.agent
                 rec.agentSessionID = h.sessionID
                 if h.agent == .claude { rec.claudeSessionID = h.sessionID }
+            } else if let a = (activeAgents + panes.flatMap(\.agents)).first(where: { $0.conversationID != nil }),
+                      let id = a.conversationID {
+                // No hooks: the conversation the agent process itself reports.
+                rec.agent = a.kind
+                rec.agentSessionID = id
+                if a.kind == .claude { rec.claudeSessionID = id }
             }
             state.sessions[key] = rec
             live[key] = info
         }
+        // The host booted since the last probe: what ended now ended because of that, not because
+        // you exited it (boot times wobble by a second or so on macOS).
+        let restarted = probe.bootTime.flatMap { b in state.hostBoot[host].map { abs(b - $0) > 60 } } ?? false
         for (key, rec) in state.sessions where rec.host == host && !rec.isPlainTab && !seen.contains(key) {
+            if !rec.ended { state.sessions[key]?.endedByRestart = restarted }
             state.sessions[key]?.ended = true
         }
+        if let b = probe.bootTime { state.hostBoot[host] = b }
         return live
     }
 
     /// Records whose sessions ended can be dismissed by the user.
     public static func dismissEnded(host: String?, in state: inout AppState) {
         state.sessions = state.sessions.filter { !($0.value.ended && (host == nil || $0.value.host == host)) }
+    }
+}
+
+/// What Resume does with an ended session. It never guesses a conversation: resuming the wrong one
+/// is worse than asking.
+public enum ResumePlan {
+    public enum Decision: Equatable {
+        /// Recreate the session running the agent's resume command for this conversation.
+        case resume(agent: AgentKind, conversation: String)
+        /// No agent was seen in it: recreate it as a plain shell.
+        case shell
+        /// An agent ran there, but its conversation was never recorded: the session comes back as a
+        /// shell in its folder, and you pick the conversation.
+        case unknownConversation(agent: AgentKind)
+        /// That conversation is already running in another session (named): a second agent on the
+        /// same conversation would write over the first one's transcript.
+        case alreadyOpen(in: String)
+    }
+
+    /// - Parameter openConversations: conversation id → name of the live session that has it open.
+    public static func decide(_ rec: SessionRecord, openConversations: [String: String]) -> Decision {
+        guard let agent = rec.agent else { return .shell }
+        guard let id = rec.resumeID, ClaudeConversations.isValidSessionID(id) else { return .unknownConversation(agent: agent) }
+        if let other = openConversations[id] { return .alreadyOpen(in: other) }
+        return .resume(agent: agent, conversation: id)
+    }
+
+    /// Conversations open in live sessions, from their records (kept current by the probe).
+    public static func openConversations(_ state: AppState, host: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for r in state.sessions.values where r.host == host && !r.ended {
+            if let id = r.resumeID { out[id] = r.name }
+        }
+        return out
     }
 }

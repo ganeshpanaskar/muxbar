@@ -52,6 +52,11 @@ struct SettingsView: View {
                     .onSubmit { saveCommand() }
                 Text("Muxbar works with any terminal agent. Claude Code and Codex get exact status, history and sleep; other CLIs (Gemini, Grok, Aider…) get status read from their screen. Press Return to save the command.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Toggle("Bring sessions back after a restart", isOn: Binding(
+                    get: { store.settings.resumeAfterRestart },
+                    set: { v in store.updateSettings { $0.resumeAfterRestart = v } }))
+                Text("When your Mac or a remote host restarts, every session that was open there comes back by itself: same name, folder and group, continuing the same Claude or Codex conversation.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section("Mouse & copy") {
                 Toggle("Send mouse clicks to terminal apps", isOn: Binding(

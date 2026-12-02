@@ -1,5 +1,5 @@
 # Muxbar — builds with Command Line Tools only (no Xcode).
-VERSION   := 0.2.0
+VERSION   := 0.2.1
 BUILD     := $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
 BUNDLE_ID := io.github.ganeshpanaskar.muxbar
 APP       := build/Muxbar.app

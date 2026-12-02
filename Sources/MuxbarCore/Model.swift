@@ -138,6 +138,8 @@ public struct ProbeResult: Equatable, Sendable {
     public var serverHash: String?
     /// F8: forwardable listening ports (Linux hosts; nil = not scanned).
     public var ports: [ListeningPort]?
+    /// When the host last booted (Unix time); a later value means it restarted since.
+    public var bootTime: Int?
 
     public init(tmuxVersion: String?, tmuxMissing: Bool, sessions: [ProbedSession], hostNow: Int?,
                 panes: [ProbedPane] = [], memory: HostMemory? = nil, serverHash: String? = nil,
@@ -195,6 +197,8 @@ public struct SessionRecord: Codable, Equatable, Sendable, Identifiable {
     /// F7: the conversation's first prompt (for ⌘K matching) and the conversation it belongs to.
     public var firstPrompt: String?
     public var firstPromptID: String?
+    /// Ended because its host restarted (not because you exited it): brought back automatically.
+    public var endedByRestart = false
 
     /// Sessions started outside Muxbar live in the host's "Others" section and can't join groups.
     public var isOutside: Bool { (origin ?? (managedDir != nil ? .muxbar : .outside)) == .outside }
@@ -225,7 +229,7 @@ public struct SessionRecord: Codable, Equatable, Sendable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case key, host, tmuxID, created, name, path, lastActivity, ended, tab, tags, note, claudeSessionID, archived
         case group, managedDir, origin, agent, agentSessionID, unread, lastViewedAt, finishedAt, lastReply, sleep, neverSleep
-        case firstPrompt, firstPromptID
+        case firstPrompt, firstPromptID, endedByRestart
     }
 
     /// Tolerant decoding: records written by older versions lack newer keys.
@@ -258,6 +262,7 @@ public struct SessionRecord: Codable, Equatable, Sendable, Identifiable {
         neverSleep = try c.decodeIfPresent(Bool.self, forKey: .neverSleep) ?? false
         firstPrompt = try c.decodeIfPresent(String.self, forKey: .firstPrompt)
         firstPromptID = try c.decodeIfPresent(String.self, forKey: .firstPromptID)
+        endedByRestart = try c.decodeIfPresent(Bool.self, forKey: .endedByRestart) ?? false
     }
 }
 
@@ -340,13 +345,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var otherCommand: String = ""
     /// Check GitHub for new releases on launch and daily; same-major ones install themselves.
     public var checkForUpdates: Bool = true
+    /// After the Mac or a remote host restarts, bring back every session that was open there.
+    public var resumeAfterRestart: Bool = true
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
         case terminal, defaultCommand, sshConfigFile, disableLocalTmux, workspaceRoots, passMouseToApps
         case notifyOnFinish, dockBadgeMode, memWarnPct, memCritPct, memAlerts, autoSleepMinutes, wakeOnOpen, autoForward
-        case setupDone, newSessionStart, otherCommand, checkForUpdates
+        case setupDone, newSessionStart, otherCommand, checkForUpdates, resumeAfterRestart
     }
 
     /// Tolerant decoding: settings written by older versions lack newer keys.
@@ -370,6 +377,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         newSessionStart = try c.decodeIfPresent(String.self, forKey: .newSessionStart) ?? "claude"
         otherCommand = try c.decodeIfPresent(String.self, forKey: .otherCommand) ?? ""
         checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? true
+        resumeAfterRestart = try c.decodeIfPresent(Bool.self, forKey: .resumeAfterRestart) ?? true
     }
 }
 
@@ -415,6 +423,8 @@ public struct AppState: Codable, Equatable, Sendable {
     public var layout: PaneLayout = .single
     /// F8: forwarded ports per host, re-established after reconnects and restarts.
     public var forwards: [String: [PortForward]] = [:]
+    /// Each host's boot time at the last probe, to tell a restart from sessions you exited.
+    public var hostBoot: [String: Int] = [:]
 
     public func groups(for host: String) -> [String] { groups[host] ?? [] }
     public func hasGroup(_ name: String, host: String) -> Bool { groups(for: host).contains(name) }
@@ -423,6 +433,7 @@ public struct AppState: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, hosts, sessions, recentDirs, settings, groups, openPanes, lastSelected, grid, layout, forwards
+        case hostBoot
     }
 
     /// Missing keys take defaults, so state files from older versions load (adding a field must
@@ -439,6 +450,7 @@ public struct AppState: Codable, Equatable, Sendable {
         grid = try c.decodeIfPresent([String].self, forKey: .grid) ?? []
         layout = (try? c.decodeIfPresent(PaneLayout.self, forKey: .layout)) ?? .single
         forwards = (try? c.decodeIfPresent([String: [PortForward]].self, forKey: .forwards)) ?? [:]
+        hostBoot = (try? c.decodeIfPresent([String: Int].self, forKey: .hostBoot)) ?? [:]
         if let g = try? c.decodeIfPresent([String: [String]].self, forKey: .groups) {
             groups = g
         } else if let flat = try? c.decodeIfPresent([String].self, forKey: .groups) {

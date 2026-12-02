@@ -69,6 +69,8 @@ final class SessionStore: ObservableObject {
     @Published var needsSetup = false
     /// When each session's agent last went idle (screen-based sessions; hooks carry their own time).
     var idleSinceAt: [String: Int] = [:]
+    /// When each session's last reply was last refreshed, and for which output (activity time).
+    var replyChecked: [String: (activity: Int, at: Date)] = [:]
     private var autoSleepTask: Task<Void, Never>?
     let embedded = EmbeddedTerminals()
     /// Separate tmux server (`tmux -L`) for test instances; nil = the default server.
@@ -344,23 +346,26 @@ final class SessionStore: ObservableObject {
     // MARK: Resume ended sessions
 
     /// Brings back a session whose tmux session ended (e.g. after a reboot): same folder, name,
-    /// group and section, continuing its agent's conversation — the exact id the hooks recorded,
-    /// else (Claude) the newest conversation for that folder, else the agent's "continue last".
+    /// group and section, continuing exactly the conversation recorded for it (hooks, or the agent
+    /// process's own report). It never guesses: with no recorded conversation the session comes
+    /// back as a shell (`unknownConversation` says so), and a conversation already running in
+    /// another session isn't started twice.
     @discardableResult
     func resumeEnded(key: String) async throws -> SessionRecord {
         guard let old = state.sessions[key] else { throw StoreError("Session not found") }
         guard old.ended else { throw StoreError("\(old.name) is still running") }
         let folder = old.managedDir ?? old.path ?? "~"
-        let agent = old.agent ?? .claude
-        var convID = old.resumeID
-        if convID == nil && agent == .claude {
-            convID = await newestConversation(host: old.host, folder: folder)
-        }
-        let cmd: String
-        if let id = convID, ClaudeConversations.isValidSessionID(id) {
-            cmd = AgentAdapter.resumeCommand(agent, sessionID: id, cwd: agent == .codex ? folder : nil, flags: [])
-        } else {
-            cmd = agent == .codex ? "codex resume --last" : "claude --continue"
+        let agent: AgentKind?, convID: String?, cmd: String?
+        switch ResumePlan.decide(old, openConversations: ResumePlan.openConversations(state, host: old.host)) {
+        case .resume(let a, let id):
+            agent = a; convID = id
+            cmd = AgentAdapter.resumeCommand(a, sessionID: id, cwd: a == .codex ? folder : nil, flags: [])
+        case .shell:
+            agent = nil; convID = nil; cmd = nil
+        case .unknownConversation(let a):
+            agent = a; convID = nil; cmd = nil
+        case .alreadyOpen(let other):
+            throw StoreError("\(old.name)'s conversation is already running in \(other); open that session")
         }
         // Free the name first so the new session gets it back.
         mutate { $0.sessions[key] = nil }
@@ -371,13 +376,14 @@ final class SessionStore: ObservableObject {
             rec.managedDir = old.managedDir   // same workspace folder as before (still follows renames)
             rec.agent = agent
             rec.agentSessionID = convID
-            if agent == .claude { rec.claudeSessionID = convID }
+            rec.claudeSessionID = agent == .claude ? convID : nil
             rec.origin = old.isOutside ? .outside : .muxbar   // Others stay in Others
             rec.note = old.note
             rec.tags = old.tags
             let saved = rec
             mutate { $0.sessions[saved.key] = saved }
-            Log.info("resumed ended session \(old.name) on \(old.host) with: \(cmd)")
+            Log.info("resumed ended session \(old.name) on \(old.host) with: \(cmd ?? "a shell")"
+                     + (agent != nil && convID == nil ? " (its conversation was never recorded)" : ""))
             return saved
         } catch {
             mutate { $0.sessions[key] = old }   // put the ended record back
@@ -385,14 +391,6 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    /// Newest Claude conversation recorded for `folder` on `host` (Claude stores the real path,
-    /// e.g. /private/tmp/… for /tmp/…, so both spellings are compared).
-    func newestConversation(host: String, folder: String) async -> String? {
-        let r = await runner().run(host: host, script: "cd \(shellQuotePath(folder)) 2>/dev/null && pwd -P && pwd", timeout: 15)
-        let paths = Set(r.stdout.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
-        guard !paths.isEmpty, let list = try? await conversations(host: host, limit: 200) else { return nil }
-        return list.first { c in c.cwd.map { paths.contains($0) } ?? false }?.id   // list is newest first
-    }
 
     // MARK: Needs input
 
@@ -564,7 +562,12 @@ final class SessionStore: ObservableObject {
             return
         }
         do {
-            let probe = try HostProbe.parse(r.stdout, nonce: nonce)
+            var probe = try HostProbe.parse(r.stdout, nonce: nonce)
+            // Test hook: a test instance pretends its hosts rebooted (<home>/fake-boot holds a boot time).
+            if let home = MuxbarPaths.testHome,
+               let b = (try? String(contentsOfFile: home + "/fake-boot", encoding: .utf8)).flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) {
+                probe.bootTime = b
+            }
             failures[host] = 0
             if let v = probe.tmuxVersion { tmuxVersions[host] = v }
             if probe.tmuxMissing { health[host] = .tmuxMissing; return }
@@ -583,8 +586,10 @@ final class SessionStore: ObservableObject {
             }
             clearSleepIfAgentBack(host: host)
             let events = processAttention(host: host, before: before, after: l)
+            refreshReplies(host: host, after: l)
             Attention.shared.update(store: self, before: before, after: l, events: events)
             restorePanes(host: host)
+            resumeAfterRestart(host: host)
             if let p = probe.ports, host != localHost { updatePorts(host: host, p) }
             ensureForwards(host: host)
         } catch {
@@ -1165,22 +1170,44 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    /// Resumes every ended agent session on `host`, each in its own conversation (after a host
-    /// restart). Sessions without an agent, and a second session recorded with the same
-    /// conversation, are left as they are. Returns the names resumed and skipped.
-    func resumeAllEnded(host: String) async -> (resumed: [String], skipped: [String], failed: [String]) {
-        var resumed: [String] = [], skipped: [String] = [], failed: [String] = [], seen = Set<String>()
-        let ended = state.sessions.values.filter { $0.host == host && $0.ended && !$0.isPlainTab }.sorted { $0.name < $1.name }
+    /// Brings back every ended session on `host` (or only those its restart ended), each in its
+    /// own conversation; plain shells come back as shells. `unknown` lists agent sessions whose
+    /// conversation was never recorded (back as a shell in their folder); `skipped`, ones whose
+    /// conversation is already running in another session.
+    func resumeAllEnded(host: String, onlyRestarted: Bool = false)
+        async -> (resumed: [String], skipped: [String], failed: [String], unknown: [String]) {
+        var resumed: [String] = [], skipped: [String] = [], failed: [String] = [], unknown: [String] = []
+        let ended = state.sessions.values
+            .filter { $0.host == host && $0.ended && !$0.isPlainTab && (!onlyRestarted || $0.endedByRestart) }
+            .sorted { ($0.lastActivity ?? 0) > ($1.lastActivity ?? 0) }   // newest first keeps a conversation where it last ran
         for rec in ended {
-            guard rec.agent != nil else { skipped.append(rec.name); continue }
-            if let c = rec.resumeID { guard seen.insert(c).inserted else { skipped.append(rec.name); continue } }
-            do { _ = try await resumeEnded(key: rec.key); resumed.append(rec.name) } catch {
+            mutate { $0.sessions[rec.key]?.endedByRestart = false }   // one automatic try
+            let decision = ResumePlan.decide(rec, openConversations: ResumePlan.openConversations(state, host: host))
+            if case .alreadyOpen = decision { skipped.append(rec.name); continue }
+            do {
+                _ = try await resumeEnded(key: rec.key)
+                if case .unknownConversation = decision { unknown.append(rec.name) } else { resumed.append(rec.name) }
+            } catch {
                 failed.append(rec.name)
                 Log.error("resume all on \(host): \(rec.name) failed: \(error.localizedDescription)")
             }
         }
-        Log.info("resume all on \(host): resumed \(resumed.count), skipped \(skipped.count), failed \(failed.count)")
-        return (resumed, skipped, failed)
+        Log.info("resume \(onlyRestarted ? "after restart" : "all") on \(host): resumed \(resumed.count), "
+                 + "no conversation \(unknown.count), already open \(skipped.count), failed \(failed.count)")
+        return (resumed, skipped, failed, unknown)
+    }
+
+    /// After a host restarted, brings back what was open there (Settings → Resume after restart).
+    private var autoResuming = Set<String>()
+    func resumeAfterRestart(host: String) {
+        guard state.settings.resumeAfterRestart, !autoResuming.contains(host),
+              state.sessions.values.contains(where: { $0.host == host && $0.ended && $0.endedByRestart }) else { return }
+        autoResuming.insert(host)
+        Task {
+            let r = await resumeAllEnded(host: host, onlyRestarted: true)
+            autoResuming.remove(host)
+            banner = Actions.resumeSummary(r, host: hostLabel(host), afterRestart: true)
+        }
     }
 
     func dismissEnded(host: String? = nil) {

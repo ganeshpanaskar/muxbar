@@ -37,6 +37,7 @@ extension SessionStore {
             let ev = Unread.step(&t, prev: before[key]?.status, next: info.status, source: info.source,
                                  hookEvent: info.hookEvent, hookTS: info.hookTS)
             trackers[key] = t
+            if ev == .finished { refreshReply(key, info: info) }
             guard let ev, let rec = state.sessions[key], !isViewing(key) else { continue }
             markUnread(key, event: ev, info: info)
             events.append((state.sessions[key] ?? rec, ev))
@@ -46,32 +47,48 @@ extension SessionStore {
 
     private func markUnread(_ key: String, event: Unread.Event, info: LiveInfo) {
         let now = Int(Date().timeIntervalSince1970)
-        let reply = info.reply.isEmpty ? nil : AgentTranscript.oneLine(info.reply)
         mutate { st in
             st.sessions[key]?.unread = true
-            if event == .finished {
-                st.sessions[key]?.finishedAt = now
-                if let r = reply { st.sessions[key]?.lastReply = r }
-            }
+            if event == .finished { st.sessions[key]?.finishedAt = now }
         }
-        if event == .finished && reply == nil { Task { await fetchPreview(key, info: info) } }
     }
 
-    /// The start of the agent's last reply, from its transcript (when the hook didn't carry it).
+    /// Keeps the "last reply" line of every agent session current, whether or not you're looking at
+    /// it: after each finished turn, and — for turns shorter than a poll, which the screen never
+    /// shows as working — whenever an idle session has new output (at most every 30 s).
+    func refreshReplies(host: String, after: [String: LiveInfo]) {
+        let now = Date()
+        for (key, info) in after where info.status == .idle && info.agent != nil {
+            guard let rec = state.sessions[key], rec.host == host, let act = rec.lastActivity else { continue }
+            if let c = replyChecked[key], c.activity >= act || now.timeIntervalSince(c.at) < 30 { continue }
+            refreshReply(key, info: info)
+        }
+    }
+
+    func refreshReply(_ key: String, info: LiveInfo) {
+        replyChecked[key] = (state.sessions[key]?.lastActivity ?? 0, Date())
+        if !info.reply.isEmpty {
+            let r = AgentTranscript.oneLine(info.reply)
+            if state.sessions[key]?.lastReply != r { mutate { $0.sessions[key]?.lastReply = r } }
+        } else {
+            Task { await fetchPreview(key, info: info) }
+        }
+    }
+
+    /// The start of the agent's last reply, from its transcript (when the hook didn't carry it):
+    /// the transcript the hook named, else the one of the session's own conversation. Never another
+    /// conversation's.
     func fetchPreview(_ key: String, info: LiveInfo) async {
         guard let rec = state.sessions[key] else { return }
         let agent = info.agent ?? rec.agent ?? .claude
-        var path = info.transcript.isEmpty ? nil : info.transcript
-        var dir: String?
-        if agent == .claude, let cwd = rec.path {
-            dir = "~/.claude/projects/" + AgentTranscript.claudeProjectDir(for: cwd)
-            if path == nil, let id = rec.resumeID { path = dir! + "/" + id + ".jsonl" }
-        }
-        guard path != nil || dir != nil else { return }
-        let r = await runner().run(host: rec.host, script: AgentTranscript.tailScript(path: path, dir: dir), timeout: 15)
+        let path = info.transcript.isEmpty ? nil : info.transcript
+        let conversation = agent == .claude ? rec.resumeID : nil
+        guard path != nil || conversation != nil else { return }
+        let r = await runner().run(host: rec.host, script: AgentTranscript.tailScript(path: path, dir: nil, conversation: conversation),
+                                   timeout: 15)
         guard let text = AgentTranscript.lastAssistantText(r.stdout, agent: agent) else { return }
         let line = AgentTranscript.oneLine(text)
-        mutate { $0.sessions[key]?.lastReply = line }
+        if state.sessions[key]?.lastReply != line { mutate { $0.sessions[key]?.lastReply = line } }
     }
 
     func setUnread(_ key: String, _ unread: Bool) {
