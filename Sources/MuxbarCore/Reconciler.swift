@@ -129,7 +129,8 @@ public enum Reconciler {
 
     /// Records whose sessions ended can be dismissed by the user.
     public static func dismissEnded(host: String?, in state: inout AppState) {
-        state.sessions = state.sessions.filter { !($0.value.ended && (host == nil || $0.value.host == host)) }
+        // Archived sessions are kept: you put them away on purpose.
+        state.sessions = state.sessions.filter { !($0.value.ended && !$0.value.archived && (host == nil || $0.value.host == host)) }
     }
 }
 

@@ -152,6 +152,14 @@ enum ControlHandler {
                 let h = try need("host")
                 let rec = try store.resolve(host: h, ref: try need("id"))
                 return ok(sessionJSON(store)(rec))
+            case "archive":
+                let h = try need("host")
+                let rec = try store.resolve(host: h, ref: try need("id"))
+                try await store.archive(rec.key)
+                return ok(sessionJSON(store)(store.state.sessions[rec.key] ?? rec))
+            case "archived":
+                let h = try need("host")
+                return ok(store.archivedSessions(for: h).map(sessionJSON(store)))
             case "dismiss-ended":
                 store.dismissEnded(host: str("host"))
                 return ok("dismissed")
@@ -736,7 +744,8 @@ enum ControlHandler {
                                     "hookEvent": store.live[r.key]?.hookEvent ?? "",
                                     "memoryKB": store.live[r.key]?.memoryKB ?? 0,
                                     "unread": r.unread, "finishedAt": r.finishedAt ?? 0, "lastReply": r.lastReply ?? "",
-                                    "sleeping": r.sleep != nil, "freedKB": r.sleep?.freedKB ?? 0, "neverSleep": r.neverSleep]
+                                    "sleeping": r.sleep != nil, "freedKB": r.sleep?.freedKB ?? 0, "neverSleep": r.neverSleep,
+                                    "archived": r.archived, "resumeID": r.resumeID ?? ""]
             if let t = r.tab {
                 d["tab"] = ["kind": t.kind.rawValue, "windowID": t.windowID ?? -1, "tty": t.tty ?? "",
                             "itermSessionID": t.itermSessionID ?? ""]
@@ -849,7 +858,8 @@ enum CLI {
       never-sleep --host H --id ID --value on|off | settings-set --auto-sleep-min N (0 = off) --wake-on-open true|false
       test-memory-thresholds --warn P --crit P | --clear | test-memory-samples --host H --file JSON
       rename --host H --id ID --name N | focus --host H --id ID
-      kill --host H --id ID --yes | status --host H --id ID | dismiss-ended [--host H]
+      kill --host H --id ID --yes | status --host H --id ID | dismiss-ended [--host H] (keeps archived)
+      archive --host H --id ID (close it, keep it to resume) | archived --host H
       workspace-root --host H | settings-set --root-host H --root PATH (empty = default)
       settings | settings-set [--terminal embedded|terminal|iterm] [--ssh-config PATH] [--default-command C]
       scroll --host H --id ID [--lines N | --to POS] | type … then check atLive

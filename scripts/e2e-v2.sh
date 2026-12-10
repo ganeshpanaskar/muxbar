@@ -1215,5 +1215,28 @@ E60() {
   else fail E60 "steps '$steps' want '$want' (resume-all: $r)"; fi
 }
 
+E61() {
+  # Archive: the session closes (its tmux session is gone), stays listed as archived with its
+  # conversation, survives Clear ended, is skipped by Resume all, and Resume brings it back in that
+  # conversation.
+  local steps="" c1=33333333-3333-4333-8333-333333333333
+  mb new --host "$HOST" --name muxbar-e2e-ar --dir /tmp --cmd 'sleep 900' --no-attach >/dev/null
+  mb set-conversation --host "$HOST" --id muxbar-e2e-ar --conversation $c1 --agent claude >/dev/null
+  mb archive --host "$HOST" --id muxbar-e2e-ar >/dev/null && steps="${steps}archived "
+  rsh "tmux list-sessions -F '#{session_name}'" 2>/dev/null | grep -qx muxbar-e2e-ar || steps="${steps}closed "
+  mb archived --host "$HOST" --json | python3 -c 'import json,sys; a=[s for s in json.load(sys.stdin)["result"] if s["name"]=="muxbar-e2e-ar"]; sys.exit(0 if a and a[0]["ended"] and a[0]["archived"] and a[0]["resumeID"]==sys.argv[1] else 1)' $c1 && steps="${steps}listed "
+  mb dismiss-ended --host "$HOST" >/dev/null
+  local r; r=$(mb resume-all --host "$HOST")
+  [[ "$r" != *muxbar-e2e-ar* ]] && mb archived --host "$HOST" | grep -q muxbar-e2e-ar && steps="${steps}kept "
+  mb resume-ended --host "$HOST" --id muxbar-e2e-ar >/dev/null && steps="${steps}resumed "
+  grep -q "resumed ended session muxbar-e2e-ar on $HOST with: claude --resume '$c1'" "$MUXBAR_HOME/logs/app.log" \
+    && rsh "tmux list-sessions -F '#{session_name}'" | grep -qx muxbar-e2e-ar \
+    && ! mb archived --host "$HOST" | grep -q muxbar-e2e-ar && steps="${steps}same-conversation "
+  local id; id=$(idof muxbar-e2e-ar); [ -n "$id" ] && mb kill --host "$HOST" --id "$id" --yes >/dev/null 2>&1
+  local want="archived closed listed kept resumed same-conversation "
+  if [ "$steps" = "$want" ]; then pass E61 "Archive closed the tmux session and kept it (with its conversation) through Clear ended and Resume all; Resume brought it back with claude --resume"
+  else fail E61 "steps '$steps' want '$want' (resume-all: $r)"; fi
+}
+
 V2_LOCAL=(E32 E36 E44 E46 E54)
-V2_ALL=(E33 E34 E35 E37 E38 E39 E40 E41 E42 E43 E45 E47 E48 E49 E50 E51 E52 E55 E56 E57 E58 E59 E60)
+V2_ALL=(E33 E34 E35 E37 E38 E39 E40 E41 E42 E43 E45 E47 E48 E49 E50 E51 E52 E55 E56 E57 E58 E59 E60 E61)

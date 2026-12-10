@@ -200,12 +200,17 @@ for another agent is a great first contribution: see [CONTRIBUTING.md](CONTRIBUT
 - **Continue Claude Session…** lists recent Claude conversations on a host, including ones you
   started in a plain terminal, and continues one in a new Muxbar session.
 
-### Memory watch and sleeping agents
+### Memory watch, archiving and sleeping agents
 
 - Each host shows its memory use (e.g. "25/64 GB"), orange from 80% and red from 90%. Click it to
   see which sessions and processes are biggest, and stop one if needed.
 - Muxbar warns you when a machine crosses the red line, or when memory is dropping fast enough to
   run out within about 5 minutes.
+- **Archive** a session you're done with for now (right-click → **Archive**, or the archive-box
+  button in its header). The agent quits, the tmux session closes, and the session moves to the
+  host's folded **Archived** list with its conversation. Right-click it there → **Resume Session**
+  to bring it back in the same folder and conversation, days later if you like. Archived sessions
+  are never brought back by themselves, and **Clear** on the Ended list leaves them alone.
 - **Sleep** an idle Claude Code or Codex agent to free its memory: the agent exits, the session
   stays, and **Wake** resumes the same conversation. Muxbar never sleeps an agent that's working,
   waiting, has unsent text in its prompt, has a background job running, or is marked **Never

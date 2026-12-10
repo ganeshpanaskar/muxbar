@@ -146,11 +146,13 @@ struct SessionRow: View {
             if !rec.ended {
                 Button("Focus / Attach") { Actions.focus(store, rec) }
                 Button("Rename…") { Actions.rename(store, rec) }
+                if !rec.isPlainTab { Button("Archive") { Actions.archive(store, rec) } }
                 Divider()
                 Button("Kill Session…", role: .destructive) { Actions.kill(store, rec) }
             } else {
                 Button("Resume Session") { Actions.resumeEnded(store, rec) }
-                Button("Remove from list") { Actions.remove(store, rec) }
+                if !rec.archived && !rec.isPlainTab { Button("Archive") { Actions.archive(store, rec) } }
+                Button(rec.archived ? "Delete from Archive" : "Remove from list") { Actions.remove(store, rec) }
             }
         }
     }
@@ -244,6 +246,35 @@ enum Actions {
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task { do { try await store.kill(key: rec.key) } catch { report(store, error) } }
+    }
+
+    /// Archive: closes the session but keeps it under Archived, ready to resume. Asks first only when
+    /// that would interrupt work or the conversation isn't known.
+    static func archive(_ store: SessionStore, _ rec: SessionRecord) {
+        let status = store.status(of: rec)
+        let agent = store.agentKind(of: rec)
+        var worries: [String] = []
+        if !rec.ended && (status == .working || status == .waiting) {
+            worries.append("\(agent?.displayName ?? "It") is \(status == .working ? "still working" : "waiting for you"); archiving stops it.")
+        }
+        if agent != nil && rec.resumeID == nil {
+            worries.append("Muxbar doesn't know which conversation it's in, so Resume will bring it back as a shell in its folder.")
+        }
+        if !worries.isEmpty {
+            activateApp()
+            let alert = NSAlert()
+            alert.messageText = "Archive “\(rec.name)”?"
+            alert.informativeText = worries.joined(separator: "\n\n")
+            alert.addButton(withTitle: "Archive")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        Task {
+            do {
+                try await store.archive(rec.key)
+                store.banner = "Archived \(rec.name). Resume it any time from Archived in the sidebar."
+            } catch { report(store, error) }
+        }
     }
 
     static func askName(_ title: String, _ initial: String, _ button: String) -> String? {
@@ -609,6 +640,8 @@ struct HostSection2: View {
             }
             let ended = store.sessions(for: host).filter { $0.ended && !$0.isOutside }
             if !ended.isEmpty { EndedNode(host: host, sessions: ended) }
+            let archived = store.archivedSessions(for: host)
+            if !archived.isEmpty { ArchivedNode(host: host, sessions: archived) }
         } header: {
             HostHeader(host: host)
                 .dropDestination(for: String.self) { keys, _ in
@@ -749,6 +782,30 @@ struct EndedNode: View {
     }
 }
 
+/// A host's archived sessions: closed on purpose, kept to resume later. Never resumed by themselves.
+struct ArchivedNode: View {
+    @EnvironmentObject var store: SessionStore
+    var host: String
+    var sessions: [SessionRecord]
+    @StateObject private var ui = PortsNodeModel()
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $ui.expanded) {
+            ForEach(sessions) { rec in
+                SidebarRow(rec: rec).tag(rec.key)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "archivebox").foregroundStyle(.secondary)
+                Text("Archived").foregroundStyle(.secondary)
+                Text("\(sessions.count)").font(.caption).foregroundStyle(.tertiary)
+                Spacer()
+            }
+            .help("Sessions you archived. Right-click one to resume it.")
+        }
+    }
+}
+
 struct SidebarRow: View {
     @EnvironmentObject var store: SessionStore
     @StateObject private var hover = HoverState()
@@ -842,11 +899,13 @@ struct SidebarRow: View {
                 Button("Reconnect") { Actions.reconnect(store, rec) }
                 Button("Close Pane (keeps running)") { store.closePane(key: rec.key) }
                     .disabled(store.embedded.session(rec.key) == nil)
+                if !rec.isPlainTab { Button("Archive (resume later)") { Actions.archive(store, rec) } }
                 Divider()
                 Button("Kill Session…", role: .destructive) { Actions.kill(store, rec) }
             } else {
                 Button("Resume Session") { Actions.resumeEnded(store, rec) }
-                Button("Remove from list") { Actions.remove(store, rec) }
+                if !rec.archived && !rec.isPlainTab { Button("Archive") { Actions.archive(store, rec) } }
+                Button(rec.archived ? "Delete from Archive" : "Remove from list") { Actions.remove(store, rec) }
             }
         }
     }
@@ -969,9 +1028,11 @@ struct DetailPane: View {
                 Divider()
                 if rec.ended {
                     VStack(spacing: 12) {
-                        Image(systemName: "moon.zzz").font(.system(size: 34)).foregroundStyle(.secondary)
-                        Text("This session has ended").font(.headline)
-                        Text("Its tmux session is gone (for example after a restart). Resume recreates it in \(rec.managedDir ?? rec.path ?? "~") and continues Claude there.")
+                        Image(systemName: rec.archived ? "archivebox" : "moon.zzz").font(.system(size: 34)).foregroundStyle(.secondary)
+                        Text(rec.archived ? "This session is archived" : "This session has ended").font(.headline)
+                        Text((rec.archived ? "You archived it. " : "Its tmux session is gone (for example after a restart). ")
+                             + "Resume recreates it in \(rec.managedDir ?? rec.path ?? "~")"
+                             + (rec.resumeID != nil ? " and continues its conversation there." : " as a shell."))
                             .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
                         Button("Resume Session") { Actions.resumeEnded(store, rec) }.keyboardShortcut(.defaultAction)
                     }
@@ -1049,6 +1110,9 @@ struct DetailHeader: View {
                             }
                         }
                         iconButton("pencil", "Rename") { Actions.rename(store, rec) }
+                        if !rec.isPlainTab {
+                            iconButton("archivebox", "Archive: close it now, resume the same conversation later") { Actions.archive(store, rec) }
+                        }
                         iconButton("trash", "Kill session") { Actions.kill(store, rec) }
                     }
                 } else {

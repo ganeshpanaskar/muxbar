@@ -129,3 +129,21 @@ private let key = sessionKey(host: "h", tmuxID: "$2", created: 9000)
     let now = Int(Date().timeIntervalSince1970)
     #expect(boot > 1_500_000_000 && boot < now, "\(boot)")
 }
+
+@Test func archivedSessionsAreKeptAndNeverBroughtBackByThemselves() throws {
+    var st = AppState()
+    Reconciler.apply(try probe(conv: convA, boot: 5000), host: "h", to: &st)
+    st.sessions[key]?.archived = true
+    st.sessions[key]?.ended = true
+    var plain = SessionRecord(key: "h|$9|9", host: "h", tmuxID: "$9", created: 9, name: "gone", ended: true)
+    plain.agentSessionID = convB
+    st.sessions[plain.key] = plain
+    // The host restarts: an archived session isn't marked to come back.
+    Reconciler.apply(try probe(conv: nil, boot: 9000, sessions: false), host: "h", to: &st)
+    #expect(st.sessions[key]?.endedByRestart == false && st.sessions[key]?.archived == true)
+    // Clear ended removes ended sessions but keeps archived ones, with their conversation.
+    Reconciler.dismissEnded(host: "h", in: &st)
+    #expect(st.sessions[plain.key] == nil)
+    #expect(st.sessions[key]?.resumeID == convA)
+    #expect(ResumePlan.decide(st.sessions[key]!, openConversations: [:]) == .resume(agent: .claude, conversation: convA))
+}

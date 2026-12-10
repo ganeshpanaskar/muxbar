@@ -84,6 +84,10 @@ extension SessionStore {
         }
         switch presence(of: rec) {
         case .ended:
+            if rec.archived {
+                let when = rec.lastActivity.map { " · \(timeAgo($0))" } ?? ""
+                return (firstLine(rec.lastReply) ?? (rec.agent != nil ? "\(agent) conversation" : "Shell")) + when
+            }
             return rec.agent != nil ? "Ended · Resume continues the \(agent) conversation" : "Ended"
         case .asleep:
             return "Asleep · freed \(formatKB(rec.sleep?.freedKB ?? 0)) · opens awake"

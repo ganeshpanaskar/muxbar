@@ -391,6 +391,56 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    // MARK: Archive
+
+    /// Archive: closes the session and keeps it in the host's Archived list, where Resume brings it
+    /// back in the same folder and conversation. The agent is asked to quit first (as you would,
+    /// with Ctrl-C twice) so it has saved its conversation; then the tmux session is closed, along
+    /// with anything else running in it. Archived sessions are never brought back by themselves
+    /// (not after a restart, not by Resume all).
+    func archive(_ key: String) async throws {
+        guard let rec = state.sessions[key] else { throw StoreError("Session not found") }
+        guard !rec.isPlainTab else { throw StoreError("\(rec.name) is a terminal tab, not a tmux session; it can't be archived") }
+        if !rec.ended, let id = rec.tmuxID {
+            await refresh(host: rec.host)   // the latest conversation the agent reports
+            let tmux = try tmuxPath(rec.host)
+            if let ap = agentPane(rec), let agent = ap.agent {
+                let keys = AgentAdapter.exitKeys(agent.kind).map { "\(tmux) send-keys -t \(shellQuote(ap.pane)) \($0)" }
+                    .joined(separator: "; sleep 0.3; ")
+                _ = try? await runTmux(host: rec.host, keys)
+                for _ in 0..<10 {
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    let r = await runner().run(host: rec.host, script: "kill -0 \(agent.pid) 2>/dev/null && echo alive || echo gone", timeout: 10)
+                    if r.stdout.contains("gone") { break }
+                }
+            }
+            do {
+                _ = try await runTmux(host: rec.host, TmuxCommands.kill(tmux: tmux, id: id))
+            } catch let e as StoreError where TmuxCommands.meansSessionGone(e.message) {}
+        }
+        embedded.remove(key)
+        if selectedKey == key { selectedKey = nil }
+        if gridKeys.contains(key) { removeFromGrid(key) }
+        mutate { st in
+            st.sessions[key]?.ended = true
+            st.sessions[key]?.archived = true
+            st.sessions[key]?.endedByRestart = false
+            st.sessions[key]?.sleep = nil
+            st.sessions[key]?.unread = false
+        }
+        live[key] = nil
+        rememberPanes()
+        let conv = state.sessions[key]?.resumeID
+        Log.info("archived \(rec.name) on \(rec.host)" + (conv.map { " (conversation \($0))" } ?? " (no conversation recorded)"))
+        await refresh(host: rec.host)
+    }
+
+    /// A host's archived sessions, most recently used first.
+    func archivedSessions(for host: String) -> [SessionRecord] {
+        state.sessions.values.filter { $0.host == host && $0.archived }
+            .sorted { ($0.lastActivity ?? 0) > ($1.lastActivity ?? 0) }
+    }
+
 
     // MARK: Needs input
 
@@ -1178,7 +1228,7 @@ final class SessionStore: ObservableObject {
         async -> (resumed: [String], skipped: [String], failed: [String], unknown: [String]) {
         var resumed: [String] = [], skipped: [String] = [], failed: [String] = [], unknown: [String] = []
         let ended = state.sessions.values
-            .filter { $0.host == host && $0.ended && !$0.isPlainTab && (!onlyRestarted || $0.endedByRestart) }
+            .filter { $0.host == host && $0.ended && !$0.archived && !$0.isPlainTab && (!onlyRestarted || $0.endedByRestart) }
             .sorted { ($0.lastActivity ?? 0) > ($1.lastActivity ?? 0) }   // newest first keeps a conversation where it last ran
         for rec in ended {
             mutate { $0.sessions[rec.key]?.endedByRestart = false }   // one automatic try
